@@ -27,6 +27,11 @@ LEAGUE_DISPLAY_OFFSET = 6
 SPORT = "football"
 LEAGUE = "college-football"
 API = "https://site.api.espn.com/apis/site/v2/sports/" + SPORT + "/" + LEAGUE + "/scoreboard"
+TEAM_SCHEDULE_API = "https://site.api.espn.com/apis/site/v2/sports/" + SPORT + "/" + LEAGUE + "/teams/%s/schedule"
+TEAM_SCHEDULE_TTL_SECONDS = 3600
+
+# ESPN files scoreboard games under the US Eastern date of kickoff.
+ESPN_DATE_TIMEZONE = "America/New_York"
 SHORTENED_WORDS = """
 {
     " PM": "P",
@@ -211,6 +216,8 @@ def main(config):
             league[day_str] = apiURL + "&dates=" + day_str
 
     scores = get_scores(league, selectedTeam)
+    if len(scores) == 0 and selectedTeam != "all" and selectedTeam != "":
+        scores = get_next_game(apiURL, selectedTeam)
 
     if len(scores) > 0:
         for i, s in enumerate(scores):
@@ -4011,6 +4018,19 @@ def get_scores(urls, team):
         allscores = newScores
 
     return allscores
+
+def get_next_game(apiURL, team):
+    # The scoreboard API rejects date ranges, so find the date of the team's
+    # next game in its schedule and fetch only that day's scoreboard.
+    res = http.get(url = TEAM_SCHEDULE_API % team, ttl_seconds = TEAM_SCHEDULE_TTL_SECONDS)
+    if res.status_code != 200:
+        return []
+    for event in json.decode(res.body()).get("events", []):
+        if event["competitions"][0]["status"]["type"]["state"] == "post":
+            continue
+        gameDay = time.parse_time(event["date"], format = "2006-01-02T15:04Z").in_location(ESPN_DATE_TIMEZONE).format("20060102")
+        return get_scores({gameDay: apiURL + "&dates=" + gameDay}, team)
+    return []
 
 def empty_scores(allscores):
     for _ in range(0, int(len(allscores))):
