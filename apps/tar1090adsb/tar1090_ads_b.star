@@ -9,10 +9,25 @@ load("http.star", "http")
 load("images/blank.png", BLANK_ASSET = "file")
 load("images/error.gif", ERROR_ASSET = "file")
 load("re.star", "re")
-load("render.star", "render")
+load("render.star", "canvas", "render")
 load("schema.star", "schema")
 
 ERROR_ICON = ERROR_ASSET.readall()
+
+WIDTH, HEIGHT = canvas.size()
+IS_2X = canvas.is2x()
+SCALE = 2 if IS_2X else 1
+
+CALLSIGN_BOX_WIDTH = 45 * SCALE
+CALLSIGN_BOX_HEIGHT = 12 * SCALE
+ALT_ROW_HEIGHT = 10 * SCALE
+AIRCRAFT_ICON_HEIGHT = 18 * SCALE
+ICAO_BOX_PADDING = SCALE
+DESCRIPTION_HEIGHT = 12 * SCALE
+
+FONT = "terminus-16" if IS_2X else "tb-8"
+LABEL_FONT = "6x10" if IS_2X else "CG-pixel-4x5-mono"
+DESCRIPTION_FONT = "terminus-12" if IS_2X else "tom-thumb"
 
 TAR1090_URL_DEFAULT = "SET YOUR URL"
 
@@ -399,17 +414,20 @@ def convert_dst(unit, value):
     else:
         return None
 
+# Render an image at SCALE times its native size
+def scaled_image(src):
+    width, height = render.Image(src = src).size()
+    return render.Image(src = src, width = width * SCALE, height = height * SCALE)
+
 # Our error display routine, spiced it up to be a bit more fun
 def unable_to_reach_tar_error(tar_url):
     return render.Root(
         child = render.Column(
             children = [
-                render.Image(
-                    src = ERROR_ICON,
-                ),
+                scaled_image(ERROR_ICON),
                 render.Marquee(
-                    width = 64,
-                    child = render.Text("!!! CAN'T REACH TAR1090 @ " + tar_url + " !!!"),
+                    width = WIDTH,
+                    child = render.Text("!!! CAN'T REACH TAR1090 @ " + tar_url + " !!!", font = FONT),
                     scroll_direction = "horizontal",
                 ),
             ],
@@ -476,14 +494,14 @@ def main(config):
     frame1.append(
         render.Row(
             children = [
-                render.Image(src = flag),
+                scaled_image(flag),
                 render.Box(
-                    height = 12,
-                    width = 45,
+                    height = CALLSIGN_BOX_HEIGHT,
+                    width = CALLSIGN_BOX_WIDTH,
                     child = render.Column(
                         children = [
-                            render.Text(content = "CALLSIGN", font = "CG-pixel-4x5-mono"),
-                            render.Text(content = get_callsign(aircraft).strip().upper()),
+                            render.Text(content = "CALLSIGN", font = LABEL_FONT),
+                            render.Text(content = get_callsign(aircraft).strip().upper(), font = FONT),
                         ],
                         cross_align = "center",
                     ),
@@ -498,8 +516,8 @@ def main(config):
         render.Row(
             children = [
                 render.Box(
-                    child = render.Text(content = "Alt: %d" % (convert_alt(conversion_unit, aircraft.get("alt_baro", 0)))),
-                    height = 10,
+                    child = render.Text(content = "Alt: %d" % (convert_alt(conversion_unit, aircraft.get("alt_baro", 0))), font = FONT),
+                    height = ALT_ROW_HEIGHT,
                 ),
             ],
             main_align = "space_around",
@@ -518,7 +536,7 @@ def main(config):
         render.Row(
             children = [
                 render.Box(
-                    child = render.Text(content = content),
+                    child = render.Text(content = content, font = FONT),
                 ),
             ],
             main_align = "space_around",
@@ -529,14 +547,14 @@ def main(config):
     frame2.append(
         render.Row(
             children = [
-                render.Image(src = aircraft_icon, height = 18),
+                render.Image(src = aircraft_icon, height = AIRCRAFT_ICON_HEIGHT),
                 render.Box(
-                    height = 18,
-                    padding = 1,
+                    height = AIRCRAFT_ICON_HEIGHT,
+                    padding = ICAO_BOX_PADDING,
                     child = render.Column(
                         children = [
-                            render.Text(content = "ICAO HEX", font = "CG-pixel-4x5-mono"),
-                            render.Text(content = aircraft["hex"].upper()),
+                            render.Text(content = "ICAO HEX", font = LABEL_FONT),
+                            render.Text(content = aircraft["hex"].upper(), font = FONT),
                         ],
                         cross_align = "center",
                     ),
@@ -558,9 +576,9 @@ def main(config):
                 render.Box(
                     child = render.WrappedText(
                         content = aircraft_long_name,
-                        height = 12,
+                        height = DESCRIPTION_HEIGHT,
                         align = "center",
-                        font = "tom-thumb",
+                        font = DESCRIPTION_FONT,
                     ),
                 ),
             ],
