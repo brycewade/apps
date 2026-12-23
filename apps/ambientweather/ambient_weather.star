@@ -7,15 +7,32 @@ Author: Jon Maddox
 
 load("encoding/json.star", "json")
 load("http.star", "http")
-load("render.star", "render")
+load("render.star", "canvas", "render")
 load("schema.star", "schema")
+load("time.star", "time")
 
 AMBIENT_DEVICES_URL = "https://api.ambientweather.net/v1/devices"
+
+IS_2X = canvas.is2x()
+SCALE = 2 if IS_2X else 1
+
+PADDING = SCALE
+WIND_SPACER_WIDTH = 2 * SCALE
+WIND_SPACER_HEIGHT = SCALE
+
+TITLE_FONT = "terminus-14" if IS_2X else "tom-thumb"
+TEXT_FONT = "terminus-16" if IS_2X else "tb-8"
+HI_LO_FONT = "tb-8"
+RAIN_FONT = "terminus-12"
+HI_LO_SPACER_WIDTH = 2 * SCALE
+TEMP_HISTORY_TTL_SECONDS = 600
+API_REQUEST_SPACING = time.parse_duration("1100ms")
 
 def main(config):
     print("Running applet")
 
     stationID = config.get("station_id", None)
+    history = None
 
     if is_string_blank(stationID):
         print("using sample data")
@@ -23,6 +40,8 @@ def main(config):
         station = stations_res[0]
     else:
         print("using real data")
+        if IS_2X:
+            history = get_history(config, stationID)
         station = get_station(config)
 
     if not station:
@@ -31,21 +50,24 @@ def main(config):
     conditions = station["lastData"]
 
     temp = "N/A"
+    tempKey = None
     humidity = "N/A"
     uv = None
     windInfo = None
 
     if config.get("temp_sensor_index", None) == "tempSensor1":
         if "tempf" in conditions.keys():
-            temp = "%d°" % conditions["tempf"]
+            tempKey = "tempf"
         elif "temp1f" in conditions.keys():
-            temp = "%d°" % conditions["temp1f"]
+            tempKey = "temp1f"
     elif config.get("temp_sensor_index", None) == "tempSensor2":
         if "temp2f" in conditions.keys():
-            temp = "%d°" % conditions["temp2f"]
+            tempKey = "temp2f"
     elif config.get("temp_sensor_index", None) == "tempSensorInside":
         if "tempinf" in conditions.keys():
-            temp = "%d°" % conditions["tempinf"]
+            tempKey = "tempinf"
+    if tempKey:
+        temp = "%d°" % conditions[tempKey]
 
     if config.get("humidity_sensor_index", None) == "humiditySensor1":
         if "humidity" in conditions.keys():
@@ -75,20 +97,43 @@ def main(config):
 
     uvChild = None
     windInfoChild = None
+    hiLoChild = None
+    rainChild = None
+
+    # The 64x32 layout has no room for these.
+    if IS_2X:
+        if tempKey:
+            if is_string_blank(stationID):
+                tempRange = (55.1, 68.4)
+            else:
+                tempRange = get_temp_range(history, tempKey, conditions)
+            if tempRange:
+                hiLoChild = render.Column(children = [
+                    render.Text(content = "%d" % tempRange[1], color = "#f66", font = HI_LO_FONT),
+                    render.Text(content = "%d" % tempRange[0], color = "#6cf", font = HI_LO_FONT),
+                ])
+        if "eventrainin" in conditions.keys():
+            rain = "Rain %s\"" % format_inches(conditions["eventrainin"])
+            rate = conditions.get("hourlyrainin", 0)
+            if rate > 0:
+                rain += " %s\"/hr" % format_inches(rate)
+            rainChild = render.Text(content = rain, color = "#4af", font = RAIN_FONT)
     if uv:
         uvChild = render.Text(
             content = uv,
             color = "#ff0",
+            font = TEXT_FONT,
         )
     if windInfo:
         windInfoChild = render.Text(
             content = windInfo,
+            font = TEXT_FONT,
         )
 
     return render.Root(
         delay = 500,
         child = render.Box(
-            padding = 1,
+            padding = PADDING,
             child = render.Column(
                 expanded = True,
                 main_align = "space_around",
@@ -100,7 +145,7 @@ def main(config):
                         children = [
                             render.Text(
                                 content = title,
-                                font = "tom-thumb",
+                                font = TITLE_FONT,
                             ),
                         ],
                     ),
@@ -108,13 +153,22 @@ def main(config):
                         expanded = True,
                         main_align = "space_around",
                         children = [
-                            render.Text(
-                                content = temp,
-                                color = "#2a2",
+                            render.Row(
+                                cross_align = "center",
+                                children = [
+                                    render.Text(
+                                        content = temp,
+                                        color = "#2a2",
+                                        font = TEXT_FONT,
+                                    ),
+                                    render.Box(width = HI_LO_SPACER_WIDTH, height = 1) if hiLoChild else None,
+                                    hiLoChild,
+                                ],
                             ),
                             render.Text(
                                 content = humidity,
                                 color = "#66f",
+                                font = TEXT_FONT,
                             ),
                             uvChild,
                         ],
@@ -123,10 +177,11 @@ def main(config):
                         expanded = True,
                         main_align = "center",
                         children = [
-                            render.Box(width = 2, height = 1),
+                            render.Box(width = WIND_SPACER_WIDTH, height = WIND_SPACER_HEIGHT),
                             windInfoChild,
                         ],
                     ),
+                    rainChild,
                 ],
             ),
         ),
@@ -300,6 +355,52 @@ def get_stations(config):
     stations = res.json()
 
     return stations
+
+def get_history(config, stationID):
+    # The station's 5-minute readings for the last 24 hours, or None. Fetched
+    # before the current conditions because it is cached longer: when it was
+    # a real request, wait so the next one stays within the API's limit of one
+    # request per second per key.
+    res = http.get(
+        url = "%s/%s" % (AMBIENT_DEVICES_URL, stationID),
+        params = {
+            "applicationKey": config.get("application_key", ""),
+            "apiKey": config.get("api_key", ""),
+        },
+        ttl_seconds = TEMP_HISTORY_TTL_SECONDS,
+    )
+    if res.headers.get("Tidbyt-Cache-Status") == "MISS":
+        wait(API_REQUEST_SPACING)
+    if res.status_code != 200:
+        print("history request failed with status code: %d" % res.status_code)
+        return None
+    return res.json()
+
+def wait(duration):
+    # Starlark has no sleep.
+    deadline = time.now() + duration
+    for _ in range(1000000000):
+        if time.now() >= deadline:
+            return
+
+def get_temp_range(history, tempKey, conditions):
+    # Today's low and high since local midnight, or None without history.
+    if history == None:
+        return None
+
+    tz = conditions.get("tz", "UTC")
+    now = time.now().in_location(tz)
+    midnightMs = time.time(year = now.year, month = now.month, day = now.day, location = tz).unix * 1000
+
+    temps = [conditions[tempKey]]
+    for record in history:
+        if record.get("dateutc", 0) >= midnightMs and tempKey in record:
+            temps.append(record[tempKey])
+    return (min(temps), max(temps))
+
+def format_inches(value):
+    hundredths = int(value * 100 + 0.5)
+    return "%d.%s" % (hundredths // 100, str(100 + hundredths % 100)[1:])
 
 def wind_direction(heading):
     if heading <= 360 and heading >= 348.75:
