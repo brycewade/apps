@@ -1,0 +1,15 @@
+---
+id: ncaa-wrestling
+name: NCAA Wrestling
+summary: NCAA wrestling team rankings
+desc: The latest NWCA coaches poll team rankings for NCAA men's wrestling (Division I, II or III) or NCAA women's wrestling.
+author: brycewade
+fileName: ncaa_wrestling.star
+packageName: ncaawrestling
+recommendedInterval: 15
+supports2x: true
+category: sports
+tags:
+  - wrestling
+  - ncaa
+  - rankings
