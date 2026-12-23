@@ -1,0 +1,17 @@
+---
+id: tar1090flights
+name: TAR1090 Flights
+summary: Nearby flight's route
+desc: Shows the nearest aircraft seen by your own tar1090 receiver as a flight card with airline logo, flight number, origin and destination, aircraft type and progress along its route. Routes and airlines come from adsbdb.com.
+author: brycewade
+fileName: tar1090_flights.star
+packageName: tar1090flights
+recommendedInterval: 15
+supports2x: true
+category: transit
+tags:
+  - aviation
+  - aircraft
+  - adsb
+  - flight
+  - wide 2x support
