@@ -7,11 +7,30 @@ Author: rytrose
 
 load("http.star", "http")
 load("images/error_image.png", ERROR_IMAGE_ASSET = "file")
-load("render.star", "render")
+load("render.star", "canvas", "render")
 load("schema.star", "schema")
 load("time.star", "time")
 
 ERROR_IMAGE = ERROR_IMAGE_ASSET.readall()
+
+# Layout, in 1x pixels; a 2x canvas doubles every size and uses 6x10, the
+# 2x-height counterpart of tom-thumb that fits the doubled 10px rows.
+IS_2X = canvas.is2x()
+SCALE = 2 if IS_2X else 1
+FONT = "6x10" if IS_2X else "tom-thumb"
+WIDTH = 64 * SCALE
+HEIGHT = 32 * SCALE
+LINE_HEIGHT = 5 * SCALE
+IMAGE_BOX_WIDTH = 32 * SCALE
+IMAGE_BOX_HEIGHT = 27 * SCALE
+IMAGE_WIDTH = 30 * SCALE
+IMAGE_HEIGHT = 24 * SCALE
+ERROR_TEXT_WIDTH = 56 * SCALE
+ERROR_TEXT_HEIGHT = 22 * SCALE
+
+# Marquees move a pixel per frame, so 2x halves the frame delay to keep the
+# 1x scroll speed on the panel.
+FRAME_DELAY = 25 if IS_2X else 50
 
 # Cache constants
 UPCOMING_LAUNCH_CACHE_KEY = "upcoming_launch"
@@ -83,37 +102,38 @@ def main(config):
         return render_error()
 
     return render.Root(
+        delay = FRAME_DELAY,
         child = render.Column(
             children = [
                 render.Marquee(
-                    child = render.Text(name, font = "tom-thumb", color = "#005288"),
-                    width = 64,
-                    height = 5,
+                    child = render.Text(name, font = FONT, color = "#005288"),
+                    width = WIDTH,
+                    height = LINE_HEIGHT,
                 ),
                 render.Row(children = [
                     render.Box(
-                        child = render.Image(src = image, width = 30, height = 24),
-                        width = 32,
-                        height = 27,
+                        child = render.Image(src = image, width = IMAGE_WIDTH, height = IMAGE_HEIGHT),
+                        width = IMAGE_BOX_WIDTH,
+                        height = IMAGE_BOX_HEIGHT,
                         color = "#ffffff",
                     ),
                     render.Box(
                         child = render.Column(
                             children = [
                                 render.Marquee(
-                                    child = render.Text(status, font = "tom-thumb", color = status_color),
-                                    width = 32,
-                                    height = 5,
+                                    child = render.Text(status, font = FONT, color = status_color),
+                                    width = IMAGE_BOX_WIDTH,
+                                    height = LINE_HEIGHT,
                                 ),
                                 render.Marquee(
-                                    child = render.Text(window_start_day, font = "tom-thumb", color = "#a7a9ac"),
-                                    width = 32,
-                                    height = 5,
+                                    child = render.Text(window_start_day, font = FONT, color = "#a7a9ac"),
+                                    width = IMAGE_BOX_WIDTH,
+                                    height = LINE_HEIGHT,
                                 ),
                                 render.Marquee(
-                                    child = render.Text(window_start_time, font = "tom-thumb", color = "#a7a9ac"),
-                                    width = 32,
-                                    height = 5,
+                                    child = render.Text(window_start_time, font = FONT, color = "#a7a9ac"),
+                                    width = IMAGE_BOX_WIDTH,
+                                    height = LINE_HEIGHT,
                                 ),
                             ],
                             expanded = True,
@@ -236,11 +256,11 @@ def render_error():
     return render.Root(
         child = render.Stack(
             children = [
-                render.Image(ERROR_IMAGE, width = 64, height = 32),
+                render.Image(ERROR_IMAGE, width = WIDTH, height = HEIGHT),
                 render.Box(
-                    child = render.WrappedText("Houston, we have a problem...", font = "tom-thumb", color = "#000000", width = 56),
-                    width = 64,
-                    height = 22,
+                    child = render.WrappedText("Houston, we have a problem...", font = FONT, color = "#000000", width = ERROR_TEXT_WIDTH),
+                    width = WIDTH,
+                    height = ERROR_TEXT_HEIGHT,
                 ),
             ],
         ),
