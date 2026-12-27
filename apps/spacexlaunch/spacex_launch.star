@@ -44,6 +44,7 @@ SKIP_CACHE_CONFIG_KEY = "skip_cache"
 # Public config options
 API_KEY_CONFIG_KEY = "api_key"
 SEARCH_CONFIG_KEY = "search"
+LOCAL_TIME_CONFIG_KEY = "local_time"
 
 # Rocket toggles: (config key, Launch Library 2 rocket configuration name).
 # The API filters on one name per request, so each selected rocket is its own
@@ -95,6 +96,14 @@ def get_schema():
                 default = True,
             )
             for key, name in ROCKETS
+        ] + [
+            schema.Toggle(
+                id = LOCAL_TIME_CONFIG_KEY,
+                name = "Local time",
+                desc = "Show the launch date and time in the display's time zone instead of UTC.",
+                icon = "clock",
+                default = False,
+            ),
         ],
     )
 
@@ -116,7 +125,7 @@ def main(config):
     if not image:
         return render_error()
 
-    name, status, status_color, window_start_day, window_start_time = get_launch_text(launch)
+    name, status, status_color, window_start_day, window_start_time = get_launch_text(launch, config.bool(LOCAL_TIME_CONFIG_KEY, False))
     if not name or not status or not status_color or not window_start_day or not window_start_time:
         return render_error()
 
@@ -272,11 +281,13 @@ def get_launch_image(launch):
 
     return image
 
-def get_launch_text(launch):
+def get_launch_text(launch, local_time):
     """Returns text to display about the launch.
 
     Args:
         launch (dict): A launch object as returned from the Launch Library API.
+        local_time (bool): Show the window start in the display's time zone
+            instead of UTC.
 
     Returns:
         name (str): The name of the mission.
@@ -298,6 +309,8 @@ def get_launch_text(launch):
     if not window_start:
         return None, None, None, None, None
     window_start_parsed = time.parse_time(window_start)
+    if local_time:
+        window_start_parsed = window_start_parsed.in_location(time.tz())
     window_start_day = window_start_parsed.format("01-02-06")
     window_start_time = window_start_parsed.format("15:04MST")
 
