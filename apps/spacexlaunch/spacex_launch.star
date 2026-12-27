@@ -45,6 +45,11 @@ SKIP_CACHE_CONFIG_KEY = "skip_cache"
 API_KEY_CONFIG_KEY = "api_key"
 SEARCH_CONFIG_KEY = "search"
 LOCAL_TIME_CONFIG_KEY = "local_time"
+HIDE_TBD_CONFIG_KEY = "hide_tbd"
+
+# Every Launch Library 2 launch status except TBD (2), whose date is only a
+# month, quarter or year estimate.
+SCHEDULED_STATUS_IDS = "1,3,4,5,6,7,8"
 
 # Rocket toggles: (config key, Launch Library 2 rocket configuration name).
 # The API filters on one name per request, so each selected rocket is its own
@@ -104,6 +109,13 @@ def get_schema():
                 icon = "clock",
                 default = False,
             ),
+            schema.Toggle(
+                id = HIDE_TBD_CONFIG_KEY,
+                name = "Hide unscheduled launches",
+                desc = "Skip launches whose date is still To Be Determined. When none are left, the app is skipped.",
+                icon = "calendarXmark",
+                default = False,
+            ),
         ],
     )
 
@@ -118,6 +130,9 @@ def main(config):
     """
 
     launch = get_upcoming_launch(config)
+    if launch == {}:
+        # No upcoming launch matches the settings: skip the app.
+        return []
     if not launch:
         return render_error()
 
@@ -180,7 +195,8 @@ def get_upcoming_launch(config):
         config (AppletConfig): The pixlet config object.
 
     Returns:
-        dict: A dictionary of data from the Launch Library API.
+        dict: A dictionary of data from the Launch Library API, {} when no
+            upcoming launch matches, or None on an error.
     """
     skip_cache = config.get(SKIP_CACHE_CONFIG_KEY) or False
 
@@ -205,6 +221,8 @@ def get_upcoming_launch(config):
         headers["Authorization"] = "Token {}".format(api_key)
 
     url = url_template.format(search, headers = headers)
+    if config.bool(HIDE_TBD_CONFIG_KEY, False):
+        url += "&status__ids=" + SCHEDULED_STATUS_IDS
     rockets = [name for key, name in ROCKETS if config.bool(key, True)]
     if search != "spacex" or len(rockets) in (0, len(ROCKETS)):
         return get_launch(url, CACHE_TTL_SECONDS if not skip_cache else 0)
@@ -212,12 +230,14 @@ def get_upcoming_launch(config):
     # Each request is cached longer so that together they stay within the
     # free API's 15 requests an hour.
     ttl = CACHE_TTL_SECONDS * len(rockets) if not skip_cache else 0
+    launches = [get_launch(url + "&rocket__configuration__name=" + name.replace(" ", "%20"), ttl) for name in rockets]
     soonest = None
-    for name in rockets:
-        launch = get_launch(url + "&rocket__configuration__name=" + name.replace(" ", "%20"), ttl)
+    for launch in launches:
         if launch and (not soonest or launch_time(launch) < launch_time(soonest)):
             soonest = launch
-    return soonest
+    if soonest:
+        return soonest
+    return None if None in launches else {}
 
 def launch_time(launch):
     """Returns the launch's NET (no earlier than) time as a Unix timestamp.
@@ -239,7 +259,8 @@ def get_launch(url, ttl):
         ttl (int): How long to cache the response, in seconds.
 
     Returns:
-        dict: A dictionary of data from the Launch Library API, or None.
+        dict: A dictionary of data from the Launch Library API, {} when no
+            upcoming launch matches, or None on an error.
     """
 
     response = http.get(url, ttl_seconds = ttl)
@@ -251,7 +272,11 @@ def get_launch(url, ttl):
         return None
 
     results = body.get("results")
-    if not results or type(results) != "list" or len(results) != 1:
+    if type(results) != "list":
+        return None
+    if len(results) == 0:
+        return {}
+    if len(results) != 1:
         return None
 
     launch = results[0]
