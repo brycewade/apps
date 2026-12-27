@@ -47,23 +47,24 @@ SEARCH_CONFIG_KEY = "search"
 LOCAL_TIME_CONFIG_KEY = "local_time"
 HIDE_TBD_CONFIG_KEY = "hide_tbd"
 
-# Every Launch Library 2 launch status except TBD (2), whose date is only a
-# month, quarter or year estimate.
-SCHEDULED_STATUS_IDS = "1,3,4,5,6,7,8"
+# Launch Library 2 status TBD: the date is only a month, quarter or year
+# estimate.
+TBD_STATUS_ID = 2
 
 # Rocket toggles: (config key, Launch Library 2 rocket configuration name).
-# The API filters on one name per request, so each selected rocket is its own
-# request, and the soonest launch wins. All or none selected is the plain
-# SpaceX search.
+# All or none selected shows every SpaceX launch.
 ROCKETS = [
     ("falcon_9", "Falcon 9"),
     ("falcon_heavy", "Falcon Heavy"),
     ("starship", "Starship"),
 ]
 
-# Launch Library 2 API URL templates
-DEV_DATA_SOURCE_URL_TEMPLATE = "https://lldev.thespacedevs.com/2.2.0/launch/upcoming?search={}&mode=normal&limit=1"
-DATA_SOURCE_URL_TEMPLATE = "https://ll.thespacedevs.com/2.2.0/launch/upcoming?search={}&mode=normal&limit=1"
+# Launch Library 2 API URL templates. The free API allows 15 requests an hour,
+# so every installation asks for the same page of upcoming launches (the most
+# the API returns) and filters it here: the server's HTTP cache then answers
+# them all from one request.
+DEV_DATA_SOURCE_URL_TEMPLATE = "https://lldev.thespacedevs.com/2.2.0/launch/upcoming?search={}&mode=normal&limit=100"
+DATA_SOURCE_URL_TEMPLATE = "https://ll.thespacedevs.com/2.2.0/launch/upcoming?search={}&mode=normal&limit=100"
 
 # Background image for error screen
 
@@ -220,50 +221,7 @@ def get_upcoming_launch(config):
     if api_key:
         headers["Authorization"] = "Token {}".format(api_key)
 
-    url = url_template.format(search, headers = headers)
-    if config.bool(HIDE_TBD_CONFIG_KEY, False):
-        url += "&status__ids=" + SCHEDULED_STATUS_IDS
-    rockets = [name for key, name in ROCKETS if config.bool(key, True)]
-    if search != "spacex" or len(rockets) in (0, len(ROCKETS)):
-        return get_launch(url, CACHE_TTL_SECONDS if not skip_cache else 0)
-
-    # Each request is cached longer so that together they stay within the
-    # free API's 15 requests an hour.
-    ttl = CACHE_TTL_SECONDS * len(rockets) if not skip_cache else 0
-    launches = [get_launch(url + "&rocket__configuration__name=" + name.replace(" ", "%20"), ttl) for name in rockets]
-    soonest = None
-    for launch in launches:
-        if launch and (not soonest or launch_time(launch) < launch_time(soonest)):
-            soonest = launch
-    if soonest:
-        return soonest
-    return None if None in launches else {}
-
-def launch_time(launch):
-    """Returns the launch's NET (no earlier than) time as a Unix timestamp.
-
-    Args:
-        launch (dict): A launch object as returned from the Launch Library API.
-
-    Returns:
-        int: Seconds since the Unix epoch.
-    """
-
-    return time.parse_time(launch.get("net")).unix
-
-def get_launch(url, ttl):
-    """Returns the first launch from an upcoming launch API request.
-
-    Args:
-        url (str): The upcoming launch API URL.
-        ttl (int): How long to cache the response, in seconds.
-
-    Returns:
-        dict: A dictionary of data from the Launch Library API, {} when no
-            upcoming launch matches, or None on an error.
-    """
-
-    response = http.get(url, ttl_seconds = ttl)
+    response = http.get(url_template.format(search, headers = headers), ttl_seconds = CACHE_TTL_SECONDS if not skip_cache else 0)
     if response.status_code != 200:
         return None
 
@@ -274,14 +232,21 @@ def get_launch(url, ttl):
     results = body.get("results")
     if type(results) != "list":
         return None
-    if len(results) == 0:
-        return {}
-    if len(results) != 1:
-        return None
 
-    launch = results[0]
+    rockets = [name for key, name in ROCKETS if config.bool(key, True)]
+    if search != "spacex" or len(rockets) == len(ROCKETS):
+        rockets = []
+    hide_tbd = config.bool(HIDE_TBD_CONFIG_KEY, False)
 
-    return launch
+    # Results are in launch order, so the first match is the next launch.
+    for launch in results:
+        if hide_tbd and launch.get("status", {}).get("id") == TBD_STATUS_ID:
+            continue
+        if rockets and launch.get("rocket", {}).get("configuration", {}).get("name") not in rockets:
+            continue
+        return launch
+
+    return {}
 
 def get_launch_image(launch):
     """Returns a binary string of the image associated with the launch.
