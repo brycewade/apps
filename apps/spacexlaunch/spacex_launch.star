@@ -45,6 +45,16 @@ SKIP_CACHE_CONFIG_KEY = "skip_cache"
 API_KEY_CONFIG_KEY = "api_key"
 SEARCH_CONFIG_KEY = "search"
 
+# Rocket toggles: (config key, Launch Library 2 rocket configuration name).
+# The API filters on one name per request, so each selected rocket is its own
+# request, and the soonest launch wins. All or none selected is the plain
+# SpaceX search.
+ROCKETS = [
+    ("falcon_9", "Falcon 9"),
+    ("falcon_heavy", "Falcon Heavy"),
+    ("starship", "Starship"),
+]
+
 # Launch Library 2 API URL templates
 DEV_DATA_SOURCE_URL_TEMPLATE = "https://lldev.thespacedevs.com/2.2.0/launch/upcoming?search={}&mode=normal&limit=1"
 DATA_SOURCE_URL_TEMPLATE = "https://ll.thespacedevs.com/2.2.0/launch/upcoming?search={}&mode=normal&limit=1"
@@ -76,6 +86,15 @@ def get_schema():
                 icon = "magnifyingGlass",
                 default = "",
             ),
+        ] + [
+            schema.Toggle(
+                id = key,
+                name = name,
+                desc = "Show {} launches. Applies to the default SpaceX search.".format(name),
+                icon = "rocket",
+                default = True,
+            )
+            for key, name in ROCKETS
         ],
     )
 
@@ -176,7 +195,45 @@ def get_upcoming_launch(config):
     if api_key:
         headers["Authorization"] = "Token {}".format(api_key)
 
-    response = http.get(url_template.format(search, headers = headers), ttl_seconds = CACHE_TTL_SECONDS if not skip_cache else 0)
+    url = url_template.format(search, headers = headers)
+    rockets = [name for key, name in ROCKETS if config.bool(key, True)]
+    if search != "spacex" or len(rockets) in (0, len(ROCKETS)):
+        return get_launch(url, CACHE_TTL_SECONDS if not skip_cache else 0)
+
+    # Each request is cached longer so that together they stay within the
+    # free API's 15 requests an hour.
+    ttl = CACHE_TTL_SECONDS * len(rockets) if not skip_cache else 0
+    soonest = None
+    for name in rockets:
+        launch = get_launch(url + "&rocket__configuration__name=" + name.replace(" ", "%20"), ttl)
+        if launch and (not soonest or launch_time(launch) < launch_time(soonest)):
+            soonest = launch
+    return soonest
+
+def launch_time(launch):
+    """Returns the launch's NET (no earlier than) time as a Unix timestamp.
+
+    Args:
+        launch (dict): A launch object as returned from the Launch Library API.
+
+    Returns:
+        int: Seconds since the Unix epoch.
+    """
+
+    return time.parse_time(launch.get("net")).unix
+
+def get_launch(url, ttl):
+    """Returns the first launch from an upcoming launch API request.
+
+    Args:
+        url (str): The upcoming launch API URL.
+        ttl (int): How long to cache the response, in seconds.
+
+    Returns:
+        dict: A dictionary of data from the Launch Library API, or None.
+    """
+
+    response = http.get(url, ttl_seconds = ttl)
     if response.status_code != 200:
         return None
 
