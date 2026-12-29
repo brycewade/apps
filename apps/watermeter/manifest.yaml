@@ -1,0 +1,14 @@
+---
+id: watermeter
+name: Water Meter
+summary: Water use, 24 hours and 30 days
+desc: The water meter's reading over the last 24 hours, scaled from its low to its high, and gallons used each day for the last 30 days, read from the water_meter measurement in InfluxDB.
+author: brycewade
+fileName: water_meter.star
+packageName: watermeter
+recommendedInterval: 5
+supports2x: true
+category: utilities
+tags:
+  - data-visual
+  - utility
