@@ -1,0 +1,14 @@
+---
+id: tirepressure
+name: Tire Pressure
+summary: A car's tire pressures
+desc: The latest pressure from each of a car's four TPMS sensors, colored green, yellow or red by how far it is from the recommended pressure, read from InfluxDB. Can show only when a tire is out of range.
+author: brycewade
+fileName: tire_pressure.star
+packageName: tirepressure
+recommendedInterval: 5
+supports2x: true
+category: utilities
+tags:
+  - utility
+  - car
