@@ -1,7 +1,7 @@
 """
 Applet: TAR1090 Flights
 Summary: Nearby flight's route
-Description: Shows the nearest aircraft seen by your own tar1090 receiver as a flight card: airline logo, flight number, origin and destination, aircraft type and how far along its route it is. Routes and airlines come from adsbdb.com.
+Description: Shows the nearest aircraft seen by your own tar1090 receiver as a flight card: airline logo, flight number, origin and destination, aircraft type and how far along its route it is. Routes come from FlightAware AeroAPI (optional key), adsb.lol and adsbdb.com; airlines from adsbdb.com.
 Author: brycewade
 """
 
@@ -39,11 +39,14 @@ load("images/ual.png", UAL_LOGO = "file")
 load("math.star", "math")
 load("render.star", "canvas", "render")
 load("schema.star", "schema")
+load("time.star", "time")
 
 IS_2X = canvas.is2x()
 WIDTH, HEIGHT = canvas.size()
 
 ADSBDB_URL = "https://api.adsbdb.com/v0"
+ADSBLOL_ROUTESET_URL = "https://api.adsb.lol/api/0/routeset"
+AEROAPI_URL = "https://aeroapi.flightaware.com/aeroapi/flights/%s"
 LOGOSTREAM_URL = "https://airlines-api.logostream.dev/airlines/icao/%s?key=%s&variant=tail"
 
 # Positions older than this are ignored.
@@ -58,7 +61,16 @@ MAX_ROUTE_LOOKUPS = 8
 # probably out of date.
 MAX_DETOUR = 1.5
 
+# So is a route the aircraft is flying away from, except this close to either
+# airport, where departures and arrivals turn.
+NEAR_AIRPORT_KM = 50
+
 ROUTE_CACHE_S = 3600
+
+# AeroAPI bills per lookup, so it is asked only about the nearest aircraft, with an
+# airline callsign, within this many miles; a flight's answer is kept for an hour.
+DEFAULT_AEROAPI_RANGE_MI = "5"
+AEROAPI_CACHE_S = 3600
 LOGO_CACHE_S = 86400
 
 NM_TO_MI = 1.15078
@@ -126,15 +138,15 @@ SAMPLE_PLANE = {"flight": "BAW283", "desc": "BOEING 787-10", "t": "B78X", "alt_b
 SAMPLE_ROUTE = {
     "callsign_iata": "BA283",
     "airline": {"name": "British Airways", "icao": "BAW", "iata": "BA"},
-    "origin": {"iata_code": "LHR", "municipality": "London", "latitude": 51.4706, "longitude": -0.46194},
-    "destination": {"iata_code": "LAX", "municipality": "Los Angeles", "latitude": 33.9425, "longitude": -118.408},
+    "origin": {"iata_code": "LHR", "municipality": "London"},
+    "destination": {"iata_code": "LAX", "municipality": "Los Angeles"},
+    "progress": 0.42,
 }
-SAMPLE_PROGRESS = 0.42
 
 def main(config):
     tar_url = config.str("tar1090url", "").strip().rstrip("/")
     if not tar_url:
-        plane, route, progress = SAMPLE_PLANE, SAMPLE_ROUTE, SAMPLE_PROGRESS
+        plane, route = SAMPLE_PLANE, SAMPLE_ROUTE
     else:
         if not (tar_url.startswith("http://") or tar_url.startswith("https://")):
             return render_error("tar1090 URL must start with http:// or https://")
@@ -143,7 +155,11 @@ def main(config):
             return render_error("Can't read aircraft from tar1090")
         if not planes:
             return []
-        plane, route, progress = pick(planes, config.str("mode", MODE_ROUTE))
+        aeroapi = {
+            "key": config.str("aeroapi_key", "").strip(),
+            "range_nm": parse_miles(config.str("aeroapi_range_mi", DEFAULT_AEROAPI_RANGE_MI)) / NM_TO_MI,
+        }
+        plane, route = pick(planes, config.str("mode", MODE_ROUTE), aeroapi)
 
     callsign = plane["flight"].strip()
     airline = route["airline"] if route else {}
@@ -157,7 +173,7 @@ def main(config):
     }
     flight["look"] = look_direction(plane, config.str("elevation_ft", ""))
     layout = layout_2x if IS_2X else layout_1x
-    return render.Root(child = layout(flight, plane, route, progress))
+    return render.Root(child = layout(flight, plane, route, route["progress"] if route else None))
 
 def get_aircraft(tar_url):
     """Airborne aircraft with a callsign and a recent position, nearest first."""
@@ -173,17 +189,92 @@ def get_aircraft(tar_url):
         planes.append(a)
     return sorted(planes, key = lambda a: a["r_dst"])
 
-def pick(planes, mode):
-    """Return (plane, route, progress); route and progress are None when unknown."""
+def pick(planes, mode, aeroapi):
+    """Return (plane, route); route is None when unknown, else has its "progress"."""
     candidates = planes[:MAX_ROUTE_LOOKUPS] if mode == MODE_ROUTE else planes[:1]
-    for plane in candidates:
-        route = get_route(plane["flight"].strip())
-        progress = route_progress(route, plane) if route else None
-        if progress != None:
-            return plane, route, progress
-    return planes[0], None, None
+    nearest = planes[0]
+    callsign = nearest["flight"].strip()
+    if aeroapi["key"] and airline_prefix(callsign) and nearest["r_dst"] <= aeroapi["range_nm"]:
+        route = aeroapi_route(callsign, aeroapi["key"])
+        if route:
+            route["airline"] = adsbdb_airline(callsign) or {"icao": route.pop("operator_icao"), "iata": route.pop("operator_iata")}
+            return nearest, route
 
-def get_route(callsign):
+    routesets = adsblol_routes(candidates)
+    for plane in candidates:
+        callsign = plane["flight"].strip()
+        found = adsbdb_route(callsign)
+        legs = route_legs(routesets.get(callsign)) + ([found] if found else [])
+        route = best_fit(legs, plane)
+        if route:
+            route["airline"] = (found or {}).get("airline") or adsbdb_airline(callsign) or {}
+            return plane, route
+    return nearest, None
+
+def aeroapi_route(callsign, key):
+    """The flight now in the air under this callsign, from FlightAware, or None."""
+    res = http.get(AEROAPI_URL % callsign, headers = {"x-apikey": key}, ttl_seconds = AEROAPI_CACHE_S)
+    if res.status_code != 200:
+        return None
+    now = time.now()
+    flight, off = None, None
+    for f in res.json().get("flights") or []:
+        if f.get("cancelled") or f.get("actual_on") or not f.get("actual_off"):
+            continue
+        t = time.parse_time(f["actual_off"])
+        if t <= now and (off == None or t > off):
+            flight, off = f, t
+    if not flight or not flight.get("origin") or not flight.get("destination"):
+        return None
+
+    # Share of the flight time so far; FlightAware's own figure is an hour old when cached.
+    on = flight.get("estimated_on") or flight.get("scheduled_on")
+    if on and time.parse_time(on) > off:
+        progress = (now - off).seconds / (time.parse_time(on) - off).seconds
+    else:
+        progress = (flight.get("progress_percent") or 0) / 100
+    return {
+        "callsign_iata": flight.get("ident_iata"),
+        "operator_icao": flight.get("operator_icao"),
+        "operator_iata": flight.get("operator_iata"),
+        "origin": aeroapi_airport(flight["origin"]),
+        "destination": aeroapi_airport(flight["destination"]),
+        "progress": min(max(progress, 0), 1),
+    }
+
+def aeroapi_airport(airport):
+    return {
+        "iata_code": airport.get("code_iata") or airport.get("code_lid") or airport.get("code_icao"),
+        "municipality": airport.get("city"),
+    }
+
+def adsblol_routes(planes):
+    """{callsign: adsb.lol routeset answer}, in one request for all the planes."""
+    res = http.post(
+        ADSBLOL_ROUTESET_URL,
+        json_body = {"planes": [{"callsign": p["flight"].strip(), "lat": p["lat"], "lng": p["lon"]} for p in planes]},
+        headers = {
+            # Without it the API answers 201 with an empty body (as Flights Nearby (ADS-B) also found).
+            "Referer": "https://api.adsb.lol/docs",
+        },
+        ttl_seconds = 30,
+    )
+    if res.status_code != 200 or type(res.json()) != "list":
+        return {}
+    return {r["callsign"]: r for r in res.json() if type(r) == "dict" and r.get("callsign")}
+
+def route_legs(answer):
+    """Each leg of an adsb.lol route, e.g. LAX-SFO-BOS -> LAX-SFO and SFO-BOS."""
+    airports = (answer or {}).get("_airports") or []
+    stops = [
+        {"iata_code": a.get("iata") or a.get("icao"), "municipality": a.get("location"), "latitude": a.get("lat"), "longitude": a.get("lon")}
+        for a in airports
+        if a.get("lat") != None and a.get("lon") != None
+    ]
+    return [{"origin": stops[i], "destination": stops[i + 1]} for i in range(len(stops) - 1)]
+
+def adsbdb_route(callsign):
+    """adsbdb's route and airline for a callsign, or None."""
     res = http.get("%s/callsign/%s" % (ADSBDB_URL, callsign), ttl_seconds = ROUTE_CACHE_S)
     if res.status_code != 200:
         return None
@@ -194,17 +285,42 @@ def get_route(callsign):
         return None
     return response.get("flightroute")
 
-def route_progress(route, plane):
-    """Fraction of the route flown, from distances; None if the route doesn't fit."""
-    origin, dest = route.get("origin"), route.get("destination")
-    if not origin or not dest:
-        return None
+def adsbdb_airline(callsign):
+    return (adsbdb_route(callsign) or {}).get("airline")
+
+def best_fit(legs, plane):
+    """The leg that fits the aircraft's position and heading best; None if none fit."""
+    best, best_detour = None, None
+    for leg in legs:
+        progress, detour = leg_fit(leg, plane)
+        if progress != None and (best_detour == None or detour < best_detour):
+            best, best_detour = dict(leg, progress = progress), detour
+    return best
+
+def leg_fit(leg, plane):
+    """(fraction flown, detour ratio); (None, None) if the leg doesn't fit the aircraft's position or heading."""
+    origin, dest = leg.get("origin"), leg.get("destination")
+    if not origin or not dest or origin.get("latitude") == None or dest.get("latitude") == None:
+        return None, None
     total = distance_km(origin["latitude"], origin["longitude"], dest["latitude"], dest["longitude"])
     flown = distance_km(origin["latitude"], origin["longitude"], plane["lat"], plane["lon"])
     left = distance_km(plane["lat"], plane["lon"], dest["latitude"], dest["longitude"])
     if total <= 0 or flown + left > total * MAX_DETOUR:
-        return None
-    return flown / (flown + left)
+        return None, None
+    if min(flown, left) > NEAR_AIRPORT_KM and not heading_to(dest, plane):
+        return None, None
+    return flown / (flown + left), (flown + left) / total
+
+def heading_to(dest, plane):
+    """Whether the aircraft's track is within 90 degrees of the direction to dest; True if unknown."""
+    track = plane.get("track")
+    if track == None:
+        return True
+    p1, p2 = math.radians(plane["lat"]), math.radians(dest["latitude"])
+    dl = math.radians(dest["longitude"] - plane["lon"])
+    bearing = math.degrees(math.atan2(math.sin(dl) * math.cos(p2), math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)))
+    diff = abs((bearing - track + 540) % 360 - 180)
+    return diff <= 90
 
 def distance_km(lat1, lon1, lat2, lon2):
     """Great-circle distance (haversine)."""
@@ -226,6 +342,13 @@ def look_direction(plane, elevation_ft):
     # Height above the receiver, less the drop of the horizon over the distance.
     height = alt - parse_feet(elevation_ft) - dist_ft * dist_ft / (2 * EARTH_RADIUS_FT)
     return (compass, max(0, int(math.degrees(math.atan2(height, dist_ft)) + 0.5)))
+
+def parse_miles(text):
+    """A distance in miles from config; 0 when blank or invalid."""
+    text = text.strip()
+    if text == "" or text.count(".") > 1 or not text.replace(".", "").isdigit():
+        return 0
+    return float(text)
 
 def parse_feet(text):
     """A whole number of feet from config, or 0 if blank or invalid."""
@@ -467,6 +590,21 @@ def get_schema():
                 desc = "Ground elevation at the receiver, for the angle above the horizon. Defaults to 0.",
                 icon = "mountain",
                 default = "",
+            ),
+            schema.Text(
+                id = "aeroapi_key",
+                name = "FlightAware AeroAPI key",
+                desc = "Optional. Routes from FlightAware for the nearest airline flight, billed per lookup by FlightAware.",
+                icon = "key",
+                secret = True,
+                default = "",
+            ),
+            schema.Text(
+                id = "aeroapi_range_mi",
+                name = "AeroAPI range (mi)",
+                desc = "Use AeroAPI only for aircraft within this many miles, to limit lookups. Defaults to 5.",
+                icon = "rulerHorizontal",
+                default = DEFAULT_AEROAPI_RANGE_MI,
             ),
             schema.Text(
                 id = "logostream_api_key",
